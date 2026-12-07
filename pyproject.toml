@@ -1,0 +1,57 @@
+# Workspace root (D24). This root is not a deployable package itself; it ties the
+# member packages together, holds the shared dev tooling and the single lockfile (uv.lock).
+[project]
+name = "rf-alert-manager"
+version = "0.1.0"
+description = "RF Alert Manager: ingest + alert services (workspace root)"
+requires-python = ">=3.12"
+dependencies = [
+    "rf-common",
+    "rf-ingest",
+    "rf-alerts",
+    "rf-simulator",
+]
+
+[tool.uv]
+package = false  # virtual root: install members, don't build the root itself
+
+[tool.uv.workspace]
+members = ["shared/rf_common", "services/ingest", "services/alerts", "simulator"]
+
+[tool.uv.sources]
+rf-common = { workspace = true }
+rf-ingest = { workspace = true }
+rf-alerts = { workspace = true }
+rf-simulator = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "httpx>=0.27",
+    "asgi-lifespan>=2.1",
+    "ruff>=0.8",
+    "testcontainers[postgres,rabbitmq]>=4.8",
+]
+
+# --- Lint / format (D16) ----------------------------------------------------
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+# E/F: pycodestyle + pyflakes basics, I: import order, UP: modern syntax,
+# B: likely bugs (bugbear), ASYNC: blocking calls inside async code, S: security (bandit)
+select = ["E", "F", "I", "UP", "B", "ASYNC", "S"]
+ignore = ["B008"]  # FastAPI's Depends(...) in argument defaults is idiomatic
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["S101"]  # assert is the point of tests
+
+# --- Tests (D29) ------------------------------------------------------------
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+testpaths = ["shared/rf_common/tests", "services/ingest/tests", "services/alerts/tests"]
+markers = ["integration: needs Docker (testcontainers)"]
