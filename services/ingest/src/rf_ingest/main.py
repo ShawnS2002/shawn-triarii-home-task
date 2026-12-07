@@ -1,4 +1,4 @@
-﻿"""Ingest service application factory."""
+"""Ingest service application factory."""
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager

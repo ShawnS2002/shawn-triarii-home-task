@@ -32,6 +32,7 @@ dev = [
     "asgi-lifespan>=2.1",
     "ruff>=0.8",
     "testcontainers[postgres,rabbitmq]>=4.8",
+    "psycopg2-binary>=2.9",  # sync driver for test setup (create databases, truncate)
 ]
 
 # --- Lint / format (D16) ----------------------------------------------------
@@ -46,12 +47,18 @@ select = ["E", "F", "I", "UP", "B", "ASYNC", "S"]
 ignore = ["B008"]  # FastAPI's Depends(...) in argument defaults is idiomatic
 
 [tool.ruff.lint.per-file-ignores]
-"**/tests/**" = ["S101"]  # assert is the point of tests
+# assert is the point of tests; throwaway credentials for test containers are not secrets
+"**/tests/**" = ["S101", "S105", "S106"]
 
 # --- Tests (D29) ------------------------------------------------------------
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
-testpaths = ["shared/rf_common/tests", "services/ingest/tests", "services/alerts/tests"]
+testpaths = [
+    "shared/rf_common/tests",
+    "services/ingest/tests",
+    "services/alerts/tests",
+    "tests/integration",
+]
 markers = ["integration: needs Docker (testcontainers)"]
