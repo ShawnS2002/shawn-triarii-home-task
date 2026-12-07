@@ -41,7 +41,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="RF Ingest Service",
-        version="0.1.0",
+        version="0.2.0",
         description="Ingests RF observations, evaluates rules, publishes condition events.",
         lifespan=lifespan,
     )

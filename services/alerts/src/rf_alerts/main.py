@@ -34,7 +34,7 @@ def create_app(settings: Settings | None = None, *, start_worker: bool = True) -
 
     app = FastAPI(
         title="RF Alert Service",
-        version="0.1.0",
+        version="0.2.0",
         description="Consumes condition events and manages the alert lifecycle.",
         lifespan=lifespan,
     )
