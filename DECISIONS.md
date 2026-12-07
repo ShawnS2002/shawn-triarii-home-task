@@ -693,6 +693,90 @@ deploy/              docker compose, nginx config, deploy script
 
 ---
 
+## D30. Database + broker consistency: transactional outbox
+
+**Context.** An ingest request writes to **two systems**: Postgres (observations, condition state) and RabbitMQ (events). No transaction spans both, so a crash between the two writes leaves them inconsistent. This is the **dual-write problem**.
+
+**Options considered.**
+
+| Option | Failure behaviour | Strengths | Weaknesses |
+|---|---|---|---|
+| **Transactional outbox** | Event is published if and only if the data was committed (at-least-once) | Correct; **ingest keeps accepting data while RabbitMQ is down** (events queue in the outbox) | Extra table + relay loop; up to ~1 s added latency (mitigated by waking the relay right after each commit) |
+| Publish before commit (with confirms) | Broker down → 503, client retries; commit failure after publish → "phantom" event | Simple; fits all-or-nothing | Ingestion stops when the broker is down; rare phantom events |
+| Commit, then publish | Publish failure → **event lost forever**, alert never opens | Simplest | Silent data loss |
+
+**Decision.** Transactional outbox.
+
+**How it works.**
+1. Inside the request's transaction, the events are inserted into an `outbox` table **together with** the observations and condition updates. One commit covers all of them.
+2. After committing, the request wakes the **relay** (a background task in the ingest service).
+3. The relay selects unpublished rows in order (`FOR UPDATE SKIP LOCKED`, so several ingest replicas could relay in parallel without taking the same rows). It publishes each one with **publisher confirms** (RabbitMQ acknowledges it has stored the message) and `mandatory=True` (an unroutable message is an error, not a silent drop). Then it marks the rows as published.
+4. If RabbitMQ is unavailable, the relay backs off and retries. Rows stay in the outbox until they're delivered.
+5. Published rows are deleted periodically.
+
+**Consequences.**
+- Delivery is **at-least-once.** A crash after publishing but before marking a row as sent re-publishes it. The alert service is idempotent (each observation is counted at most once per alert), so a duplicate is harmless.
+- `/health` reports the outbox backlog and broker status. Only the database decides the HTTP status: ingest stays **ready** during a broker outage, because it can still do its job.
+
+---
+
+## D31. Concurrent evaluation of the same (rule, sensor): no explicit locking
+
+**Context.** Two requests carrying observations from the same sensor could be processed at the same moment. Each might read "no condition yet" and create one, leaving duplicate pending conditions.
+
+**Options considered.**
+
+| Option | Strengths | Weaknesses |
+|---|---|---|
+| Postgres advisory transaction lock on hash(rule_id, sensor_id) | Works before any row exists; works across replicas; auto-released at commit or rollback | Serializes work per (rule, sensor); one more concept |
+| `SELECT … FOR UPDATE` + retries | Standard row locking | Can't lock a row that doesn't exist yet; the tolerance-based identity rules out a uniqueness constraint, so it stays racy |
+| **No explicit locking** | Simplest; no lock waits | Overlapping requests from the same sensor can create duplicate conditions |
+
+**Decision.** No explicit locking.
+
+**Why this is acceptable here.**
+- **Requests from one sensor don't normally overlap.** A sensor sends one request at a time, and a batch is processed sequentially inside a single transaction.
+- **The impact is contained downstream.** Duplicate conditions can only produce *extra events*, not duplicate alerts. The alert service deduplicates by signal identity (rule + sensor + frequency tolerance) and processes messages **one at a time**, so both events land on the same alert. Its idempotent observation handling stops the extra events from inflating counts.
+- **Simplicity.** No lock contention, and nothing extra to reason about.
+
+**Known limitation.** Overlapping requests from the same sensor (client retries, or several ingest replicas) can create a duplicate pending condition. The visible effect is limited to duplicate events. If ingest were scaled out, the fix is a Postgres advisory lock per (rule, sensor), a few lines in the evaluation transaction (see "With more time").
+
+---
+
+## D32. Branching strategy: `main` ← `dev` ← `feature/*` / `fix/*`
+
+**Context.** We need a branching model that defines how changes flow and what the CI/CD pipeline does at each stage.
+
+**Decision.**
+
+```
+feature/<name> ─┐
+fix/<name>     ─┼─ PR (CI must pass) ──► dev ── PR (CI must pass) ──► main ──► build, publish, deploy, verify
+                │
+         (cut from dev)
+```
+
+| Branch | Purpose | What runs on it |
+|---|---|---|
+| `feature/*`, `fix/*` | One change each, cut from `dev` | CI (lint + tests) on push and on the PR to `dev` |
+| `dev` | Integration branch: completed, reviewed features | CI on push and on the PR to `main` |
+| `main` | Released code; always equals what's deployed | CI, then **build & publish image `:<sha>` → deploy → smoke test** |
+
+**Why.**
+- **`main` is always deployable and always equals production.** This preserves the guarantee from the rollback decision (D21): a `git revert` on `main` is the rollback.
+- **Features are integrated and tested together on `dev`** before a release, so a broken combination of features is caught before it reaches the VM.
+- **Small, single-purpose branches** produce a readable history and focused PRs.
+
+**Rules.**
+- No direct commits to `main` or `dev`; changes arrive through pull requests.
+- A failing CI check blocks the merge (GitHub branch protection: "require status checks to pass").
+- Merges keep the full commit history (no squashing), as the brief requires.
+- **Hotfixes:** `fix/*` from `dev` → `dev` → `main`. With more time, a hotfix could branch from `main` and be merged back into both.
+
+**Note on history.** The first commits (decision docs and the project skeleton) went directly to `main` before this strategy was adopted. `dev` was then created from that point, and all later work follows the flow above.
+
+---
+
 ## Not production-ready
 
 - **Single VM, single Postgres, single RabbitMQ:** no high availability; any of them is a single point of failure.
@@ -717,3 +801,4 @@ deploy/              docker compose, nginx config, deploy script
 - Secrets from AWS SSM Parameter Store / Secrets Manager via the instance IAM role.
 - A fast-path rollback (redeploy a previous SHA image without rebuilding) alongside `git revert`.
 - Automated Postgres backups (e.g. `pg_dump` to S3) and a tested restore.
+- Advisory lock per (rule, sensor) in ingest evaluation before running several ingest replicas (D31).

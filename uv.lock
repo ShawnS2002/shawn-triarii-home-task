@@ -1357,6 +1357,7 @@ name = "rf-common"
 version = "0.1.0"
 source = { editable = "shared/rf_common" }
 dependencies = [
+    { name = "aio-pika" },
     { name = "asyncpg" },
     { name = "pydantic" },
     { name = "sqlalchemy", extra = ["asyncio"] },
@@ -1365,6 +1366,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "aio-pika", specifier = ">=9.5" },
     { name = "asyncpg", specifier = ">=0.30" },
     { name = "pydantic", specifier = ">=2.9" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.36" },

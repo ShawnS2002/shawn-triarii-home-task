@@ -8,6 +8,7 @@ dependencies = [
     "structlog>=24.4",
     "sqlalchemy[asyncio]>=2.0.36",
     "asyncpg>=0.30",
+    "aio-pika>=9.5",
 ]
 
 [build-system]

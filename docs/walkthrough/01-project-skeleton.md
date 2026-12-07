@@ -134,9 +134,9 @@ This is the **most important file in the skeleton.** It defines exactly what the
 ### Topology constants
 
 ```python
-EXCHANGE_NAME = "rf.events"           # topic exchange
-ALERTS_QUEUE  = "alerts.conditions"   # alert service's queue
-ALERTS_DLX / ALERTS_DLQ               # dead-letter exchange + queue
+EXCHANGE_NAME = "rf.events"  # topic exchange
+ALERTS_QUEUE = "alerts.conditions"  # alert service's queue
+ALERTS_DLX / ALERTS_DLQ  # dead-letter exchange + queue
 ```
 
 **RabbitMQ refresher (D3, D17):**
@@ -298,9 +298,9 @@ Instead of a global `app = FastAPI()` created on import, a **function builds the
 ```python
 @asynccontextmanager
 async def lifespan(app):
-    app.state.db = Database(...)   # startup
-    yield                          # the app serves requests here
-    await app.state.db.dispose()   # shutdown
+    app.state.db = Database(...)  # startup
+    yield  # the app serves requests here
+    await app.state.db.dispose()  # shutdown
 ```
 
 - **Code before `yield` runs once at startup; code after it runs once at shutdown.**
@@ -312,7 +312,8 @@ async def lifespan(app):
 
 ```python
 db_ok = await app.state.db.ping()
-if not db_ok: response.status_code = 503
+if not db_ok:
+    response.status_code = 503
 return {"status": "ok" | "degraded", "checks": {"database": db_ok}}
 ```
 
