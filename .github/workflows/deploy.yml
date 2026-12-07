@@ -104,6 +104,9 @@ jobs:
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           docker compose pull ingest alerts
           docker compose up -d --remove-orphans
+          # nginx.conf is a bind-mounted file that the deploy replaces; compose does not notice
+          # file changes, so recreate the proxy to load the current config.
+          docker compose up -d --no-deps --force-recreate nginx
           docker image prune -f
           REMOTE
       - name: Smoke test
