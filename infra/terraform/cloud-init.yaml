@@ -1,0 +1,63 @@
+#cloud-config
+# First-boot provisioning (D6). Runs once; the VM is replaced rather than patched when it changes.
+package_update: true
+package_upgrade: true
+packages:
+  - docker.io
+  - docker-compose-v2
+  - unattended-upgrades
+
+write_files:
+  # Bound container logs for every container, even ones started outside compose (brief: bounded logs).
+  - path: /etc/docker/daemon.json
+    permissions: "0644"
+    content: |
+      {
+        "log-driver": "json-file",
+        "log-opts": { "max-size": "10m", "max-file": "3" }
+      }
+  # Bound the host journal too.
+  - path: /etc/systemd/journald.conf.d/size.conf
+    permissions: "0644"
+    content: |
+      [Journal]
+      SystemMaxUse=100M
+  # Auto-start the stack at boot (once the deploy has written /opt/rf/.env).
+  - path: /etc/systemd/system/rf.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=RF Alert Manager (docker compose)
+      Requires=docker.service
+      After=docker.service network-online.target
+      ConditionPathExists=/opt/rf/.env
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      WorkingDirectory=/opt/rf
+      ExecStart=/usr/bin/docker compose up -d
+      ExecStop=/usr/bin/docker compose stop
+      TimeoutStartSec=300
+
+      [Install]
+      WantedBy=multi-user.target
+
+runcmd:
+  # 2 GB swap: a 1 GB VM running Postgres + RabbitMQ + 2 services needs a safety net (D34).
+  - fallocate -l 2G /swapfile
+  - chmod 600 /swapfile
+  - mkswap /swapfile
+  - swapon /swapfile
+  - echo '/swapfile none swap sw 0 0' >> /etc/fstab
+  - sysctl -w vm.swappiness=10 && echo 'vm.swappiness=10' > /etc/sysctl.d/99-swap.conf
+  - systemctl restart systemd-journald
+  - systemctl enable --now docker
+  - usermod -aG docker ubuntu
+  - install -d -o ubuntu -g ubuntu -m 755 /opt/rf
+  - systemctl daemon-reload
+  - systemctl enable rf.service
+  # SSH hardening: keys only, no root login.
+  - sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
+  - sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config
+  - systemctl restart ssh
