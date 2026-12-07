@@ -1,0 +1,25 @@
+# Initial rules, loaded by the ingest service at startup (D19).
+# Seed-if-missing: a rule is inserted only if its rule_id doesn't exist yet. After the first
+# start the database is the source of truth; manage rules through the API (/api/v1/rules).
+rules:
+  # Protected 2.4 GHz ISM band: a strong emitter here for >= 10 s opens an alert.
+  - rule_id: rule-ism-high-power
+    name: High power in protected ISM band
+    type: power_threshold
+    band: { min_mhz: 2400.0, max_mhz: 2483.5 }
+    threshold_dbm: -50.0
+    min_duration_s: 10
+    resolve_after_s: 60
+    severity: HIGH
+    enabled: true
+
+  # GNSS L1 (GPS) band: any persistent signal above -100 dBm suggests jamming.
+  - rule_id: rule-gnss-l1-interference
+    name: Possible GNSS L1 interference
+    type: power_threshold
+    band: { min_mhz: 1574.42, max_mhz: 1576.42 }
+    threshold_dbm: -100.0
+    min_duration_s: 5
+    resolve_after_s: 30
+    severity: CRITICAL
+    enabled: true

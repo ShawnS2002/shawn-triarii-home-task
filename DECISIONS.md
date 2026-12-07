@@ -693,6 +693,125 @@ deploy/              docker compose, nginx config, deploy script
 
 ---
 
+## D30. Database + broker consistency: transactional outbox
+
+**Context.** An ingest request writes to **two systems**: Postgres (observations, condition state) and RabbitMQ (events). No transaction spans both, so a crash between the two writes leaves them inconsistent. This is the **dual-write problem**.
+
+**Options considered.**
+
+| Option | Failure behaviour | Strengths | Weaknesses |
+|---|---|---|---|
+| **Transactional outbox** | Event is published if and only if the data was committed (at-least-once) | Correct; **ingest keeps accepting data while RabbitMQ is down** (events queue in the outbox) | Extra table + relay loop; up to ~1 s added latency (mitigated by waking the relay right after each commit) |
+| Publish before commit (with confirms) | Broker down → 503, client retries; commit failure after publish → "phantom" event | Simple; fits all-or-nothing | Ingestion stops when the broker is down; rare phantom events |
+| Commit, then publish | Publish failure → **event lost forever**, alert never opens | Simplest | Silent data loss |
+
+**Decision.** Transactional outbox.
+
+**How it works.**
+1. Inside the request's transaction, the events are inserted into an `outbox` table **together with** the observations and condition updates. One commit covers all of them.
+2. After committing, the request wakes the **relay** (a background task in the ingest service).
+3. The relay selects unpublished rows in order (`FOR UPDATE SKIP LOCKED`, so several ingest replicas could relay in parallel without taking the same rows). It publishes each one with **publisher confirms** (RabbitMQ acknowledges it has stored the message) and `mandatory=True` (an unroutable message is an error, not a silent drop). Then it marks the rows as published.
+4. If RabbitMQ is unavailable, the relay backs off and retries. Rows stay in the outbox until they're delivered.
+5. Published rows are deleted periodically.
+
+**Consequences.**
+- Delivery is **at-least-once.** A crash after publishing but before marking a row as sent re-publishes it. The alert service is idempotent (each observation is counted at most once per alert), so a duplicate is harmless.
+- `/health` reports the outbox backlog and broker status. Only the database decides the HTTP status: ingest stays **ready** during a broker outage, because it can still do its job.
+
+---
+
+## D31. Concurrent evaluation of the same (rule, sensor): no explicit locking
+
+**Context.** Two requests carrying observations from the same sensor could be processed at the same moment. Each might read "no condition yet" and create one, leaving duplicate pending conditions.
+
+**Options considered.**
+
+| Option | Strengths | Weaknesses |
+|---|---|---|
+| Postgres advisory transaction lock on hash(rule_id, sensor_id) | Works before any row exists; works across replicas; auto-released at commit or rollback | Serializes work per (rule, sensor); one more concept |
+| `SELECT … FOR UPDATE` + retries | Standard row locking | Can't lock a row that doesn't exist yet; the tolerance-based identity rules out a uniqueness constraint, so it stays racy |
+| **No explicit locking** | Simplest; no lock waits | Overlapping requests from the same sensor can create duplicate conditions |
+
+**Decision.** No explicit locking.
+
+**Why this is acceptable here.**
+- **Requests from one sensor don't normally overlap.** A sensor sends one request at a time, and a batch is processed sequentially inside a single transaction.
+- **The impact is contained downstream.** Duplicate conditions can only produce *extra events*, not duplicate alerts. The alert service deduplicates by signal identity (rule + sensor + frequency tolerance) and processes messages **one at a time**, so both events land on the same alert. Its idempotent observation handling stops the extra events from inflating counts.
+- **Simplicity.** No lock contention, and nothing extra to reason about.
+
+**Known limitation.** Overlapping requests from the same sensor (client retries, or several ingest replicas) can create a duplicate pending condition. The visible effect is limited to duplicate events. If ingest were scaled out, the fix is a Postgres advisory lock per (rule, sensor), a few lines in the evaluation transaction (see "With more time").
+
+---
+
+## D32. Branching strategy: `main` ← `dev` ← `feature/*` / `fix/*`
+
+**Context.** We need a branching model that defines how changes flow and what the CI/CD pipeline does at each stage.
+
+**Decision.**
+
+```
+feature/<name> ─┐
+fix/<name>     ─┼─ PR (CI must pass) ──► dev ── PR (CI must pass) ──► main ──► build, publish, deploy, verify
+                │
+         (cut from dev)
+```
+
+| Branch | Purpose | What runs on it |
+|---|---|---|
+| `feature/*`, `fix/*` | One change each, cut from `dev` | CI (lint + tests) on push and on the PR to `dev` |
+| `dev` | Integration branch: completed, reviewed features | CI on push and on the PR to `main` |
+| `main` | Released code; always equals what's deployed | CI, then **build & publish image `:<sha>` → deploy → smoke test** |
+
+**Why.**
+- **`main` is always deployable and always equals production.** This preserves the guarantee from the rollback decision (D21): a `git revert` on `main` is the rollback.
+- **Features are integrated and tested together on `dev`** before a release, so a broken combination of features is caught before it reaches the VM.
+- **Small, single-purpose branches** produce a readable history and focused PRs.
+
+**Rules.**
+- No direct commits to `main` or `dev`; changes arrive through pull requests.
+- A failing CI check blocks the merge (GitHub branch protection: "require status checks to pass").
+- Merges keep the full commit history (no squashing), as the brief requires.
+- **Hotfixes:** `fix/*` from `dev` → `dev` → `main`. With more time, a hotfix could branch from `main` and be merged back into both.
+
+**Note on history.** The first commits (decision docs and the project skeleton) went directly to `main` before this strategy was adopted. `dev` was then created from that point, and all later work follows the flow above.
+
+---
+
+## D33. AWS region: eu-central-1 (Frankfurt)
+
+**Options.**
+- **eu-central-1:** mature, all free-plan instance types, about 50–60 ms from Israel.
+- **il-central-1 (Tel Aviv):** lowest latency, but an opt-in region; newer; some instance types may be missing.
+- **us-east-1:** the default and cheapest, but about 150 ms away.
+
+**Decision.** eu-central-1.
+
+**Why.** It's a mature region with every instance type we might need, with low latency for interactive SSH and the demo, and no opt-in step that could add risk under time pressure.
+
+---
+
+## D34. Instance size: t3.micro (2 vCPU, 1 GB RAM)
+
+**Options.**
+- **t3.micro:** 1 GB, the classic free tier.
+- **t3.small:** 2 GB, comfortable.
+- **m7i-flex.large:** 8 GB, unnecessary.
+
+**Decision.** t3.micro.
+
+**Why.** It's the cheapest option and stays well inside the free-plan credits. It also forces the stack to be lean, a realistic constraint for edge or sensor-network deployments.
+
+**Memory budget (designed for explicitly).**
+- **Swap:** a 2 GB swap file created by cloud-init. It's a safety net against the kernel's out-of-memory killer, not working memory.
+- **Postgres:** tuned small (`shared_buffers=64MB`, `max_connections=30`). Each service's pool is 5 connections.
+- **RabbitMQ:** `vm_memory_high_watermark` set relative to its container memory limit, so it applies backpressure instead of being killed.
+- **Containers:** each has a `mem_limit`, so one runaway process can't take down the whole VM.
+- **Services:** one uvicorn process per service (D26).
+
+**Trade-off.** Little headroom. Under heavy simulator load the VM may swap and slow down. If that shows up in testing or the demo, changing `instance_type` to `t3.small` is a one-line Terraform change.
+
+---
+
 ## Not production-ready
 
 - **Single VM, single Postgres, single RabbitMQ:** no high availability; any of them is a single point of failure.
@@ -717,3 +836,28 @@ deploy/              docker compose, nginx config, deploy script
 - Secrets from AWS SSM Parameter Store / Secrets Manager via the instance IAM role.
 - A fast-path rollback (redeploy a previous SHA image without rebuilding) alongside `git revert`.
 - Automated Postgres backups (e.g. `pg_dump` to S3) and a tested restore.
+- Advisory lock per (rule, sensor) in ingest evaluation before running several ingest replicas (D31).
+
+## D35. Base image: `python:3.12-slim-bookworm`
+glibc wheels exist for asyncpg/uvloop/pydantic-core, so nothing is compiled; a shell remains for debugging. Alpine (musl) risks source builds and subtle runtime differences; distroless ties us to Debian's Python version and removes `docker exec`. *Trade-off:* larger than Alpine (~317 MB on disk uncompressed; layers are shared).
+
+## D36. Multi-stage build with uv, one parametrized Dockerfile
+Builder resolves from `uv.lock` (`--frozen --no-dev --package <svc>`), runtime copies only the venv. Dependencies are installed in a separate layer before the code, so code edits don't reinstall deps. Non-root user (UID 10001), `HEALTHCHECK` using Python's urllib (slim has no curl). One `docker/service.Dockerfile` with build args avoids two drifting copies (D25 still holds: two images).
+
+## D37. One Postgres role per service
+An init script (first start of an empty volume only) creates `ingest_user`/`alerts_user`, each owning only its database, with `PUBLIC` connect revoked. A bug or compromise in one service cannot read the other's data. Costs two extra secrets.
+
+## D38. A single compose file with `build` + `image`
+Local: `docker compose up --build`. VM: CI sets `IMAGE_TAG=<sha>`, then `pull` + `up -d` (never builds on the VM). One source of truth, so local and production cannot drift. Only Nginx publishes a port; every container has a memory limit and rotated JSON logs (10 MB x 3).
+
+## D39. Pipeline shape: CI on PRs/pushes; deploy workflow on `main` reuses CI
+`ci.yml` (ruff check + format check + pytest including testcontainers integration tests, on `ubuntu-24.04`) runs on every PR and push to `dev`/`main` and is also callable (`workflow_call`). `deploy.yml` runs on push to `main`: test → build → deploy → smoke test, as dependent jobs, so a failed test never builds or deploys. `concurrency` serializes deploys and never cancels one mid-way.
+
+## D40. Images tagged with the commit SHA only (no `latest`)
+Every deploy is traceable to a commit and a rollback targets an exact version. `latest` is mutable and hides what is running. Images are built with `GITHUB_TOKEN` (no stored registry credentials) and layer-cached in the Actions cache.
+
+## D41. Deploy mechanics: tar over SSH, `.env` regenerated each deploy, smoke test from the runner
+The runner ships `docker-compose.yml`, `docker/` and `config/` to `/opt/rf`, writes `.env` (mode 600) from GitHub Secrets (D20), logs the VM into GHCR with the run's short-lived token, pulls the two SHA-tagged images and runs `docker compose up -d`. The smoke test then hits the public URL (health of both services, routed API calls, metrics) with retries, so it proves the reverse proxy and the whole path work, not just the containers. The job uses a GitHub `production` environment (optional approval gate).
+
+## D42. VM definition: Terraform (AWS provider) + cloud-init, default VPC, Elastic IP
+`infra/terraform` creates a key pair, a security group (22 and 80 only), a t3.micro Ubuntu 24.04 instance (AMI looked up, not hard-coded; encrypted gp3 20 GB; IMDSv2 required) and an Elastic IP. `cloud-init.yaml` installs Docker (Ubuntu's `docker.io` + `docker-compose-v2`), sets Docker and journald log limits, adds 2 GB swap, hardens SSH (keys only, no root) and installs a `rf.service` systemd unit that runs `docker compose up -d` at boot. The user-data changing replaces the VM (immutable). *Trade-offs:* SSH is open to the world because GitHub runners have no fixed IP (key-only); default VPC and local state are not production practice.
