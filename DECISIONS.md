@@ -777,6 +777,41 @@ fix/<name>     ─┼─ PR (CI must pass) ──► dev ── PR (CI must pass
 
 ---
 
+## D33. AWS region: eu-central-1 (Frankfurt)
+
+**Options.**
+- **eu-central-1:** mature, all free-plan instance types, about 50–60 ms from Israel.
+- **il-central-1 (Tel Aviv):** lowest latency, but an opt-in region; newer; some instance types may be missing.
+- **us-east-1:** the default and cheapest, but about 150 ms away.
+
+**Decision.** eu-central-1.
+
+**Why.** It's a mature region with every instance type we might need, with low latency for interactive SSH and the demo, and no opt-in step that could add risk under time pressure.
+
+---
+
+## D34. Instance size: t3.micro (2 vCPU, 1 GB RAM)
+
+**Options.**
+- **t3.micro:** 1 GB, the classic free tier.
+- **t3.small:** 2 GB, comfortable.
+- **m7i-flex.large:** 8 GB, unnecessary.
+
+**Decision.** t3.micro.
+
+**Why.** It's the cheapest option and stays well inside the free-plan credits. It also forces the stack to be lean, a realistic constraint for edge or sensor-network deployments.
+
+**Memory budget (designed for explicitly).**
+- **Swap:** a 2 GB swap file created by cloud-init. It's a safety net against the kernel's out-of-memory killer, not working memory.
+- **Postgres:** tuned small (`shared_buffers=64MB`, `max_connections=30`). Each service's pool is 5 connections.
+- **RabbitMQ:** `vm_memory_high_watermark` set relative to its container memory limit, so it applies backpressure instead of being killed.
+- **Containers:** each has a `mem_limit`, so one runaway process can't take down the whole VM.
+- **Services:** one uvicorn process per service (D26).
+
+**Trade-off.** Little headroom. Under heavy simulator load the VM may swap and slow down. If that shows up in testing or the demo, changing `instance_type` to `t3.small` is a one-line Terraform change.
+
+---
+
 ## Not production-ready
 
 - **Single VM, single Postgres, single RabbitMQ:** no high availability; any of them is a single point of failure.
