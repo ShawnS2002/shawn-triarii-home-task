@@ -1,5 +1,6 @@
 # CD: on merge to main -> build + push images (tagged with the commit SHA) -> deploy to the VM
-# over SSH -> smoke test. Re-running a past run redeploys that SHA (see README rollback).
+# over SSH -> smoke test. Rollback is a `git revert` through this same pipeline (D21); re-running
+# a past run is the emergency path that redeploys that SHA (see README rollback).
 name: Deploy
 on:
   push:

@@ -360,7 +360,7 @@ Only Nginx publishes a host port (80). Postgres, RabbitMQ and the services live 
 
 | Option | Strengths | Weaknesses |
 |---|---|---|
-| **Postgres table (`rule_conditions` in `ingest_db`)** | Survives restarts and deploys; safe with several ingest replicas (row locks); updated atomically with the observation insert | One extra read/write per matching observation |
+| **Postgres table (`rule_conditions` in `ingest_db`)** | Survives restarts and deploys; shared by several ingest replicas; updated atomically with the observation insert | One extra read/write per matching observation |
 | In-memory dict | Fastest, simplest | Lost on every deploy or restart (alerts delayed by another `min_duration_s`); ingest limited to a single replica |
 | Redis | Fast, shared, built-in expiry (TTL) | A new component to run, secure and explain, for a problem Postgres already solves |
 
@@ -369,7 +369,7 @@ Only Nginx publishes a host port (80). Postgres, RabbitMQ and the services live 
 **Why.**
 - **Deploys happen on every merge.** In-memory state would be wiped each time, and alerts would quietly be delayed.
 - **The observation insert and the condition update share one transaction,** so they can never disagree. There's never a stored observation the condition logic didn't account for, or the reverse.
-- **Concurrent requests for the same condition are serialized with a row lock** (`SELECT … FOR UPDATE`), which keeps the door open to running several ingest replicas.
+- **Shared state keeps the door open to several ingest replicas.** Concurrent requests for the same condition are not locked today; D31 explains why that is acceptable and how an advisory lock would close the gap.
 
 **Housekeeping.** Conditions whose last match is older than the reset window are deleted by a periodic cleanup, so the table stays small.
 
@@ -559,7 +559,7 @@ Only Nginx publishes a host port (80). Postgres, RabbitMQ and the services live 
 - **Docker Hub:** separate account and token; pull rate limits.
 - **AWS ECR:** IAM credentials needed in CI and on the VM.
 
-**Decision.** GHCR. Images are tagged `ghcr.io/<owner>/<service>:<commit-sha>`, which is immutable and traceable to an exact commit, plus `latest` for convenience. Deploys always use the SHA tag, never `latest`.
+**Decision.** GHCR. Images are tagged `ghcr.io/<owner>/<service>:<commit-sha>`, which is traceable to an exact commit. There is no `latest` tag (D40), and deploys always use the SHA tag.
 
 ---
 
@@ -678,7 +678,7 @@ deploy/              docker compose, nginx config, deploy script
 **Options.**
 - **testcontainers:** tests start their own throwaway Postgres and RabbitMQ.
 - **GitHub Actions service containers:** simple in CI, but local runs need manual setup.
-- **Fakes (SQLite + mocked broker):** fast, but SQLite lacks `SELECT … FOR UPDATE`, so the locking logic (D13) would be untested.
+- **Fakes (SQLite + mocked broker):** fast, but SQLite lacks `SELECT … FOR UPDATE`, so the alert service's row locks (dedup and the auto-resolve sweeper) would be untested.
 
 **Decision.**
 - **Unit tests** for pure logic: rule matching, the condition state machine, alert aggregation and lifecycle transitions.
