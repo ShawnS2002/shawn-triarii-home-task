@@ -812,6 +812,33 @@ fix/<name>     ─┼─ PR (CI must pass) ──► dev ── PR (CI must pass
 
 ---
 
+## D35. Base image: `python:3.12-slim-bookworm`
+glibc wheels exist for asyncpg/uvloop/pydantic-core, so nothing is compiled; a shell remains for debugging. Alpine (musl) risks source builds and subtle runtime differences; distroless ties us to Debian's Python version and removes `docker exec`. *Trade-off:* larger than Alpine (~317 MB on disk uncompressed; layers are shared).
+
+## D36. Multi-stage build with uv, one parametrized Dockerfile
+Builder resolves from `uv.lock` (`--frozen --no-dev --package <svc>`), runtime copies only the venv. Dependencies are installed in a separate layer before the code, so code edits don't reinstall deps. Non-root user (UID 10001), `HEALTHCHECK` using Python's urllib (slim has no curl). One `docker/service.Dockerfile` with build args avoids two drifting copies (D25 still holds: two images).
+
+## D37. One Postgres role per service
+An init script (first start of an empty volume only) creates `ingest_user`/`alerts_user`, each owning only its database, with `PUBLIC` connect revoked. A bug or compromise in one service cannot read the other's data. Costs two extra secrets.
+
+## D38. A single compose file with `build` + `image`
+Local: `docker compose up --build`. VM: CI sets `IMAGE_TAG=<sha>`, then `pull` + `up -d` (never builds on the VM). One source of truth, so local and production cannot drift. Only Nginx publishes a port; every container has a memory limit and rotated JSON logs (10 MB x 3).
+
+## D39. Pipeline shape: CI on PRs/pushes; deploy workflow on `main` reuses CI
+`ci.yml` (ruff check + format check + pytest including testcontainers integration tests, on `ubuntu-24.04`) runs on every PR and push to `dev`/`main` and is also callable (`workflow_call`). `deploy.yml` runs on push to `main`: test → build → deploy → smoke test, as dependent jobs, so a failed test never builds or deploys. `concurrency` serializes deploys and never cancels one mid-way.
+
+## D40. Images tagged with the commit SHA only (no `latest`)
+Every deploy is traceable to a commit and a rollback targets an exact version. `latest` is mutable and hides what is running. Images are built with `GITHUB_TOKEN` (no stored registry credentials) and layer-cached in the Actions cache.
+
+## D41. Deploy mechanics: tar over SSH, `.env` regenerated each deploy, smoke test from the runner
+The runner ships `docker-compose.yml`, `docker/` and `config/` to `/opt/rf`, writes `.env` (mode 600) from GitHub Secrets (D20), logs the VM into GHCR with the run's short-lived token, pulls the two SHA-tagged images and runs `docker compose up -d`. The smoke test then hits the public URL (health of both services, routed API calls, metrics) with retries, so it proves the reverse proxy and the whole path work, not just the containers. The job uses a GitHub `production` environment (optional approval gate).
+
+## D42. VM definition: Terraform (AWS provider) + cloud-init, default VPC, Elastic IP
+`infra/terraform` creates a key pair, a security group (22 and 80 only), a t3.micro Ubuntu 24.04 instance (AMI looked up, not hard-coded; encrypted gp3 20 GB; IMDSv2 required) and an Elastic IP. `cloud-init.yaml` installs Docker (Ubuntu's `docker.io` + `docker-compose-v2`), sets Docker and journald log limits, adds 2 GB swap, hardens SSH (keys only, no root) and installs a `rf.service` systemd unit that runs `docker compose up -d` at boot. The user-data changing replaces the VM (immutable). *Trade-offs:* SSH is open to the world because GitHub runners have no fixed IP (key-only); default VPC and local state are not production practice.
+
+## D43. Simulator: real-time, deterministic scenario timeline, pure generation logic
+`rf-simulator` posts one batch per second (current UTC timestamps) through the public API, so it exercises Nginx, validation, the broker and the alert lifecycle exactly like real sensors. Scenarios run on a fixed timeline (persistent ISM emitter 5-50 s; 4 s burst at 12 s; GNSS interference 20-40 s; background noise throughout) so one 80 s run shows every lifecycle case. Generation (`scenarios.py`) is pure (no HTTP, no clock), so tests check that every generated observation passes the ingest schema and that noise never crosses a rule threshold. `--seed` makes runs reproducible.
+
 ## Not production-ready
 
 - **Single VM, single Postgres, single RabbitMQ:** no high availability; any of them is a single point of failure.
@@ -837,27 +864,3 @@ fix/<name>     ─┼─ PR (CI must pass) ──► dev ── PR (CI must pass
 - A fast-path rollback (redeploy a previous SHA image without rebuilding) alongside `git revert`.
 - Automated Postgres backups (e.g. `pg_dump` to S3) and a tested restore.
 - Advisory lock per (rule, sensor) in ingest evaluation before running several ingest replicas (D31).
-
-## D35. Base image: `python:3.12-slim-bookworm`
-glibc wheels exist for asyncpg/uvloop/pydantic-core, so nothing is compiled; a shell remains for debugging. Alpine (musl) risks source builds and subtle runtime differences; distroless ties us to Debian's Python version and removes `docker exec`. *Trade-off:* larger than Alpine (~317 MB on disk uncompressed; layers are shared).
-
-## D36. Multi-stage build with uv, one parametrized Dockerfile
-Builder resolves from `uv.lock` (`--frozen --no-dev --package <svc>`), runtime copies only the venv. Dependencies are installed in a separate layer before the code, so code edits don't reinstall deps. Non-root user (UID 10001), `HEALTHCHECK` using Python's urllib (slim has no curl). One `docker/service.Dockerfile` with build args avoids two drifting copies (D25 still holds: two images).
-
-## D37. One Postgres role per service
-An init script (first start of an empty volume only) creates `ingest_user`/`alerts_user`, each owning only its database, with `PUBLIC` connect revoked. A bug or compromise in one service cannot read the other's data. Costs two extra secrets.
-
-## D38. A single compose file with `build` + `image`
-Local: `docker compose up --build`. VM: CI sets `IMAGE_TAG=<sha>`, then `pull` + `up -d` (never builds on the VM). One source of truth, so local and production cannot drift. Only Nginx publishes a port; every container has a memory limit and rotated JSON logs (10 MB x 3).
-
-## D39. Pipeline shape: CI on PRs/pushes; deploy workflow on `main` reuses CI
-`ci.yml` (ruff check + format check + pytest including testcontainers integration tests, on `ubuntu-24.04`) runs on every PR and push to `dev`/`main` and is also callable (`workflow_call`). `deploy.yml` runs on push to `main`: test → build → deploy → smoke test, as dependent jobs, so a failed test never builds or deploys. `concurrency` serializes deploys and never cancels one mid-way.
-
-## D40. Images tagged with the commit SHA only (no `latest`)
-Every deploy is traceable to a commit and a rollback targets an exact version. `latest` is mutable and hides what is running. Images are built with `GITHUB_TOKEN` (no stored registry credentials) and layer-cached in the Actions cache.
-
-## D41. Deploy mechanics: tar over SSH, `.env` regenerated each deploy, smoke test from the runner
-The runner ships `docker-compose.yml`, `docker/` and `config/` to `/opt/rf`, writes `.env` (mode 600) from GitHub Secrets (D20), logs the VM into GHCR with the run's short-lived token, pulls the two SHA-tagged images and runs `docker compose up -d`. The smoke test then hits the public URL (health of both services, routed API calls, metrics) with retries, so it proves the reverse proxy and the whole path work, not just the containers. The job uses a GitHub `production` environment (optional approval gate).
-
-## D42. VM definition: Terraform (AWS provider) + cloud-init, default VPC, Elastic IP
-`infra/terraform` creates a key pair, a security group (22 and 80 only), a t3.micro Ubuntu 24.04 instance (AMI looked up, not hard-coded; encrypted gp3 20 GB; IMDSv2 required) and an Elastic IP. `cloud-init.yaml` installs Docker (Ubuntu's `docker.io` + `docker-compose-v2`), sets Docker and journald log limits, adds 2 GB swap, hardens SSH (keys only, no root) and installs a `rf.service` systemd unit that runs `docker compose up -d` at boot. The user-data changing replaces the VM (immutable). *Trade-offs:* SSH is open to the world because GitHub runners have no fixed IP (key-only); default VPC and local state are not production practice.
