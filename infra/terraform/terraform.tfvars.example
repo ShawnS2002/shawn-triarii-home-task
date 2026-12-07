@@ -1,0 +1,2 @@
+# cp terraform.tfvars.example terraform.tfvars  (git-ignored)
+ssh_public_key = "ssh-ed25519 AAAA... rf-deploy"
