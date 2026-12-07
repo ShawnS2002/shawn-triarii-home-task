@@ -1,0 +1,8 @@
+# Force LF line endings in the repo and working tree.
+# Developed on Windows, but everything runs on Linux (containers, VM, CI):
+# CRLF line endings break shell scripts ("/bin/bash^M: bad interpreter") and cloud-init.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.pdf binary
