@@ -849,3 +849,12 @@ An init script (first start of an empty volume only) creates `ingest_user`/`aler
 
 ## D38. A single compose file with `build` + `image`
 Local: `docker compose up --build`. VM: CI sets `IMAGE_TAG=<sha>`, then `pull` + `up -d` (never builds on the VM). One source of truth, so local and production cannot drift. Only Nginx publishes a port; every container has a memory limit and rotated JSON logs (10 MB x 3).
+
+## D39. Pipeline shape: CI on PRs/pushes; deploy workflow on `main` reuses CI
+`ci.yml` (ruff check + format check + pytest including testcontainers integration tests, on `ubuntu-24.04`) runs on every PR and push to `dev`/`main` and is also callable (`workflow_call`). `deploy.yml` runs on push to `main`: test → build → deploy → smoke test, as dependent jobs, so a failed test never builds or deploys. `concurrency` serializes deploys and never cancels one mid-way.
+
+## D40. Images tagged with the commit SHA only (no `latest`)
+Every deploy is traceable to a commit and a rollback targets an exact version. `latest` is mutable and hides what is running. Images are built with `GITHUB_TOKEN` (no stored registry credentials) and layer-cached in the Actions cache.
+
+## D41. Deploy mechanics: tar over SSH, `.env` regenerated each deploy, smoke test from the runner
+The runner ships `docker-compose.yml`, `docker/` and `config/` to `/opt/rf`, writes `.env` (mode 600) from GitHub Secrets (D20), logs the VM into GHCR with the run's short-lived token, pulls the two SHA-tagged images and runs `docker compose up -d`. The smoke test then hits the public URL (health of both services, routed API calls, metrics) with retries, so it proves the reverse proxy and the whole path work, not just the containers. The job uses a GitHub `production` environment (optional approval gate).

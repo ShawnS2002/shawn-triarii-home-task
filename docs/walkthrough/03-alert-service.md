@@ -122,7 +122,7 @@ Without it, an old event redelivered *after* the alert auto-resolved would reope
 
 ```python
 async with queue.iterator() as messages:
-    async for message in messages:      # ONE message at a time
+    async for message in messages:  # ONE message at a time
         await self._handle(message)
 ```
 

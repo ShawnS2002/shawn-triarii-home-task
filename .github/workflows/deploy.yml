@@ -1,0 +1,110 @@
+# CD: on merge to main -> build + push images (tagged with the commit SHA) -> deploy to the VM
+# over SSH -> smoke test. Re-running a past run redeploys that SHA (see README rollback).
+name: Deploy
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false   # never abort a deploy half-way
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      owner: ${{ steps.meta.outputs.owner }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        run: echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"   # GHCR needs lowercase
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push ingest
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/service.Dockerfile
+          build-args: |
+            PACKAGE=rf-ingest
+            SERVICE_DIR=ingest
+            APP=rf_ingest.main:create_app
+          push: true
+          tags: ${{ env.REGISTRY }}/${{ steps.meta.outputs.owner }}/rf-ingest:${{ github.sha }}
+          cache-from: type=gha,scope=ingest
+          cache-to: type=gha,mode=max,scope=ingest
+      - name: Build and push alerts
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/service.Dockerfile
+          build-args: |
+            PACKAGE=rf-alerts
+            SERVICE_DIR=alerts
+            APP=rf_alerts.main:create_app
+          push: true
+          tags: ${{ env.REGISTRY }}/${{ steps.meta.outputs.owner }}/rf-alerts:${{ github.sha }}
+          cache-from: type=gha,scope=alerts
+          cache-to: type=gha,mode=max,scope=alerts
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure SSH
+        run: |
+          install -m 700 -d ~/.ssh
+          echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -H "${{ secrets.VM_HOST }}" >> ~/.ssh/known_hosts
+      - name: Copy compose files
+        run: |
+          SSH="ssh -i ~/.ssh/id_deploy ${{ secrets.VM_USER }}@${{ secrets.VM_HOST }}"
+          tar czf - docker-compose.yml docker config | $SSH 'mkdir -p /opt/rf && tar xzf - -C /opt/rf'
+      - name: Write .env and deploy
+        env:
+          OWNER: ${{ needs.build.outputs.owner }}
+        run: |
+          ssh -i ~/.ssh/id_deploy ${{ secrets.VM_USER }}@${{ secrets.VM_HOST }} \
+            "bash -s" <<REMOTE
+          set -euo pipefail
+          cd /opt/rf
+          umask 077
+          cat > .env <<ENV
+          POSTGRES_PASSWORD=${{ secrets.POSTGRES_PASSWORD }}
+          INGEST_DB_PASSWORD=${{ secrets.INGEST_DB_PASSWORD }}
+          ALERTS_DB_PASSWORD=${{ secrets.ALERTS_DB_PASSWORD }}
+          RABBITMQ_USER=rf
+          RABBITMQ_PASSWORD=${{ secrets.RABBITMQ_PASSWORD }}
+          IMAGE_REGISTRY=${REGISTRY}/${OWNER}
+          IMAGE_TAG=${{ github.sha }}
+          HTTP_PORT=80
+          LOG_LEVEL=INFO
+          ENV
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker compose pull ingest alerts
+          docker compose up -d --remove-orphans
+          docker image prune -f
+          REMOTE
+      - name: Smoke test
+        run: bash scripts/smoke-test.sh "http://${{ secrets.VM_HOST }}"

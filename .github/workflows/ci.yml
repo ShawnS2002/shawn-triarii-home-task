@@ -1,0 +1,33 @@
+# CI: lint + tests on every PR and on pushes to dev/main (brief: "lint and tests on PRs and pushes").
+name: CI
+on:
+  pull_request:
+  workflow_call:
+  push:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: Lint
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+      # Unit tests plus integration tests (testcontainers starts real Postgres + RabbitMQ;
+      # the runner has Docker).
+      - name: Tests
+        run: uv run pytest -q
