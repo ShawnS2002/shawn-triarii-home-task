@@ -1,0 +1,30 @@
+# Secrets and local config (D20). Only .env.example is committed.
+.env
+*.pem
+id_*
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Terraform: state can contain secrets; the lock file IS committed
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+crash.log
+
+# Assignment brief: company document, not part of the deliverable
+Home_Task_DevOps_Backend_Engineer.pdf
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
