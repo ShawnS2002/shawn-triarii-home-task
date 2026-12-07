@@ -68,11 +68,11 @@ POST /api/v1/observations
 ```python
 class ObservationIn(_Strict):
     sensor_id: str = Field(min_length=1, max_length=64, pattern=ID_PATTERN)
-    timestamp: AwareDatetime                # must carry a timezone
+    timestamp: AwareDatetime  # must carry a timezone
     frequency_mhz: float = Field(ge=1, le=6000)
     bandwidth_khz: float = Field(gt=0)
     power_dbm: float = Field(ge=-150, le=30)
-    location: Location                      # lat ∈ [-90,90], lon ∈ [-180,180]
+    location: Location  # lat ∈ [-90,90], lon ∈ [-180,180]
 ```
 
 | Brief requirement | Implementation |
@@ -132,7 +132,9 @@ After a condition is confirmed, every further match must update the alert. Inste
 
 ```python
 def matches(rule, frequency_mhz, power_dbm):
-    return rule.band_min_mhz <= frequency_mhz <= rule.band_max_mhz and power_dbm > rule.threshold_dbm
+    return (
+        rule.band_min_mhz <= frequency_mhz <= rule.band_max_mhz and power_dbm > rule.threshold_dbm
+    )
 ```
 
 The band edges are inclusive. Power must be *strictly above* the threshold, as the brief says.
