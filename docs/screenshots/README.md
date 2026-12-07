@@ -63,3 +63,9 @@ Evidence for the deliverables in the brief, taken against the live deployment at
 **13. Ingest service health.** `/ingest/health` also reports the transactional outbox backlog (0: every event has reached the broker).
 
 ![Ingest health and alerts metrics](13-ingest-health-and-alerts-metrics.png)
+
+## Merge gate
+
+**14. Pull request checks.** `main` and `dev` are branch-protected: the CI `test` check (lint and all tests) must pass before a PR can merge, with no bypass for admins. A failing test blocks the merge.
+
+![PR with required check](14-pr-required-check.png)
