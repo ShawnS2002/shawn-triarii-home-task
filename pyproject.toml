@@ -49,6 +49,8 @@ ignore = ["B008"]  # FastAPI's Depends(...) in argument defaults is idiomatic
 [tool.ruff.lint.per-file-ignores]
 # assert is the point of tests; throwaway credentials for test containers are not secrets
 "**/tests/**" = ["S101", "S105", "S106"]
+# the simulator generates fake traffic: non-cryptographic randomness is the point
+"simulator/**" = ["S311"]
 
 # --- Tests (D29) ------------------------------------------------------------
 [tool.pytest.ini_options]
@@ -59,6 +61,7 @@ testpaths = [
     "shared/rf_common/tests",
     "services/ingest/tests",
     "services/alerts/tests",
+    "simulator/tests",
     "tests/integration",
 ]
 markers = ["integration: needs Docker (testcontainers)"]
