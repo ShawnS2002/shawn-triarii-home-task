@@ -1,0 +1,108 @@
+# RF Alert Manager: full stack (D38: one file for local and the VM).
+#   Local: cp .env.example .env  &&  docker compose up -d --build
+#   VM:    IMAGE_TAG=<git sha> docker compose pull && docker compose up -d   (never builds there)
+# Only nginx publishes a port; everything else is reachable only on the internal network.
+
+x-logging: &logging            # bounded logs (brief: "logs bounded")
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+x-service-build: &service-build
+  context: .
+  dockerfile: docker/service.Dockerfile
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      INGEST_DB_PASSWORD: ${INGEST_DB_PASSWORD:?set in .env}
+      ALERTS_DB_PASSWORD: ${ALERTS_DB_PASSWORD:?set in .env}
+    # Small-instance tuning (D34)
+    command: >
+      postgres -c shared_buffers=64MB -c max_connections=40 -c work_mem=4MB
+               -c effective_cache_size=192MB -c maintenance_work_mem=32MB
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/init-dbs.sh:/docker-entrypoint-initdb.d/10-init-dbs.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 256m
+    logging: *logging
+
+  rabbitmq:
+    image: rabbitmq:3.13-alpine
+    restart: unless-stopped
+    hostname: rabbitmq          # node name (and therefore its data dir) must be stable
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-rf}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?set in .env}
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+      - ./docker/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/90-rf.conf:ro
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    mem_limit: 256m
+    logging: *logging
+
+  ingest:
+    image: ${IMAGE_REGISTRY:-ghcr.io/shawns2002}/rf-ingest:${IMAGE_TAG:-local}
+    build:
+      <<: *service-build
+      args: { PACKAGE: rf-ingest, SERVICE_DIR: ingest, APP: "rf_ingest.main:create_app" }
+    restart: unless-stopped
+    environment:
+      INGEST_DATABASE_URL: postgresql+asyncpg://ingest_user:${INGEST_DB_PASSWORD}@postgres:5432/ingest_db
+      INGEST_RABBITMQ_URL: amqp://${RABBITMQ_USER:-rf}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+      INGEST_LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    mem_limit: 192m
+    logging: *logging
+
+  alerts:
+    image: ${IMAGE_REGISTRY:-ghcr.io/shawns2002}/rf-alerts:${IMAGE_TAG:-local}
+    build:
+      <<: *service-build
+      args: { PACKAGE: rf-alerts, SERVICE_DIR: alerts, APP: "rf_alerts.main:create_app" }
+    restart: unless-stopped
+    environment:
+      ALERTS_DATABASE_URL: postgresql+asyncpg://alerts_user:${ALERTS_DB_PASSWORD}@postgres:5432/alerts_db
+      ALERTS_RABBITMQ_URL: amqp://${RABBITMQ_USER:-rf}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+      ALERTS_LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    mem_limit: 192m
+    logging: *logging
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-80}:80"
+    volumes:
+      - ./docker/nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      ingest: { condition: service_healthy }
+      alerts: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/nginx-health"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+    mem_limit: 32m
+    logging: *logging
+
+volumes:
+  pgdata:
+  rabbitmq-data:

@@ -837,3 +837,15 @@ fix/<name>     ─┼─ PR (CI must pass) ──► dev ── PR (CI must pass
 - A fast-path rollback (redeploy a previous SHA image without rebuilding) alongside `git revert`.
 - Automated Postgres backups (e.g. `pg_dump` to S3) and a tested restore.
 - Advisory lock per (rule, sensor) in ingest evaluation before running several ingest replicas (D31).
+
+## D35. Base image: `python:3.12-slim-bookworm`
+glibc wheels exist for asyncpg/uvloop/pydantic-core, so nothing is compiled; a shell remains for debugging. Alpine (musl) risks source builds and subtle runtime differences; distroless ties us to Debian's Python version and removes `docker exec`. *Trade-off:* larger than Alpine (~317 MB on disk uncompressed; layers are shared).
+
+## D36. Multi-stage build with uv, one parametrized Dockerfile
+Builder resolves from `uv.lock` (`--frozen --no-dev --package <svc>`), runtime copies only the venv. Dependencies are installed in a separate layer before the code, so code edits don't reinstall deps. Non-root user (UID 10001), `HEALTHCHECK` using Python's urllib (slim has no curl). One `docker/service.Dockerfile` with build args avoids two drifting copies (D25 still holds: two images).
+
+## D37. One Postgres role per service
+An init script (first start of an empty volume only) creates `ingest_user`/`alerts_user`, each owning only its database, with `PUBLIC` connect revoked. A bug or compromise in one service cannot read the other's data. Costs two extra secrets.
+
+## D38. A single compose file with `build` + `image`
+Local: `docker compose up --build`. VM: CI sets `IMAGE_TAG=<sha>`, then `pull` + `up -d` (never builds on the VM). One source of truth, so local and production cannot drift. Only Nginx publishes a port; every container has a memory limit and rotated JSON logs (10 MB x 3).
