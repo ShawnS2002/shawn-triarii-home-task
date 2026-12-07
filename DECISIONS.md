@@ -812,32 +812,6 @@ fix/<name>     ─┼─ PR (CI must pass) ──► dev ── PR (CI must pass
 
 ---
 
-## Not production-ready
-
-- **Single VM, single Postgres, single RabbitMQ:** no high availability; any of them is a single point of failure.
-- **Plain HTTP:** no TLS (no domain).
-- **SSH open for CI deploys** (key-only).
-- **Secrets as a plaintext `.env` on the VM disk.**
-- **No database backups or point-in-time recovery.**
-- **Local Terraform state.**
-- **Rollback takes a full pipeline run** (D21).
-
-## With more time
-
-- Partition observations by time (Postgres native partitioning or TimescaleDB) with a retention policy.
-- Kafka, partitioned by `sensor_id`, if ingest volume grows by orders of magnitude.
-- Deploy through AWS SSM + GitHub OIDC so port 22 can be closed and no long-lived credential lives in GitHub.
-- Partial batch acceptance (`207 Multi-Status`) plus idempotent ingest, for fleets with unreliable sensors.
-- HTTPS (a domain plus Let's Encrypt), or TLS terminated at a load balancer.
-- Remote Terraform state (S3 plus locking) for team use.
-- Implement the `multi_sensor` rule type (design in D15).
-- Alert correlation: group per-sensor `power_threshold` alerts for the same emitter.
-- Run database migrations as a separate pre-deploy job instead of on container start.
-- Secrets from AWS SSM Parameter Store / Secrets Manager via the instance IAM role.
-- A fast-path rollback (redeploy a previous SHA image without rebuilding) alongside `git revert`.
-- Automated Postgres backups (e.g. `pg_dump` to S3) and a tested restore.
-- Advisory lock per (rule, sensor) in ingest evaluation before running several ingest replicas (D31).
-
 ## D35. Base image: `python:3.12-slim-bookworm`
 glibc wheels exist for asyncpg/uvloop/pydantic-core, so nothing is compiled; a shell remains for debugging. Alpine (musl) risks source builds and subtle runtime differences; distroless ties us to Debian's Python version and removes `docker exec`. *Trade-off:* larger than Alpine (~317 MB on disk uncompressed; layers are shared).
 
@@ -864,3 +838,29 @@ The runner ships `docker-compose.yml`, `docker/` and `config/` to `/opt/rf`, wri
 
 ## D43. Simulator: real-time, deterministic scenario timeline, pure generation logic
 `rf-simulator` posts one batch per second (current UTC timestamps) through the public API, so it exercises Nginx, validation, the broker and the alert lifecycle exactly like real sensors. Scenarios run on a fixed timeline (persistent ISM emitter 5-50 s; 4 s burst at 12 s; GNSS interference 20-40 s; background noise throughout) so one 80 s run shows every lifecycle case. Generation (`scenarios.py`) is pure (no HTTP, no clock), so tests check that every generated observation passes the ingest schema and that noise never crosses a rule threshold. `--seed` makes runs reproducible.
+
+## Not production-ready
+
+- **Single VM, single Postgres, single RabbitMQ:** no high availability; any of them is a single point of failure.
+- **Plain HTTP:** no TLS (no domain).
+- **SSH open for CI deploys** (key-only).
+- **Secrets as a plaintext `.env` on the VM disk.**
+- **No database backups or point-in-time recovery.**
+- **Local Terraform state.**
+- **Rollback takes a full pipeline run** (D21).
+
+## With more time
+
+- Partition observations by time (Postgres native partitioning or TimescaleDB) with a retention policy.
+- Kafka, partitioned by `sensor_id`, if ingest volume grows by orders of magnitude.
+- Deploy through AWS SSM + GitHub OIDC so port 22 can be closed and no long-lived credential lives in GitHub.
+- Partial batch acceptance (`207 Multi-Status`) plus idempotent ingest, for fleets with unreliable sensors.
+- HTTPS (a domain plus Let's Encrypt), or TLS terminated at a load balancer.
+- Remote Terraform state (S3 plus locking) for team use.
+- Implement the `multi_sensor` rule type (design in D15).
+- Alert correlation: group per-sensor `power_threshold` alerts for the same emitter.
+- Run database migrations as a separate pre-deploy job instead of on container start.
+- Secrets from AWS SSM Parameter Store / Secrets Manager via the instance IAM role.
+- A fast-path rollback (redeploy a previous SHA image without rebuilding) alongside `git revert`.
+- Automated Postgres backups (e.g. `pg_dump` to S3) and a tested restore.
+- Advisory lock per (rule, sensor) in ingest evaluation before running several ingest replicas (D31).
