@@ -624,6 +624,75 @@ deploy/              docker compose, nginx config, deploy script
 
 ---
 
+## D26. ASGI server: uvicorn, one process per container
+
+**Options.**
+- **uvicorn, single process.**
+- **gunicorn managing uvicorn workers.**
+- **`uvicorn --workers N`.**
+
+**Decision.** A single uvicorn process per container.
+
+**Why.**
+- **One process per container; scale by adding containers.** Docker already provides restarts (`restart: unless-stopped`) and health checks, so a process manager inside the container would duplicate that.
+- **Background tasks must not be multiplied.** The alert service runs the RabbitMQ consumer and the auto-resolve sweeper in-process. Multiple workers would each start a consumer, which is harmless (RabbitMQ distributes messages between consumers), and a sweeper, which is wasteful and racy.
+
+**Trade-off.** One CPU core per container. Sufficient for this VM and load; scale out by adding ingest replicas behind Nginx.
+
+---
+
+## D27. Configuration: pydantic-settings
+
+**Options.**
+- **pydantic-settings:** typed, validated at startup.
+- **`os.getenv`:** no validation; typos surface late as `None`.
+- **Dynaconf:** layered config files; overkill.
+
+**Decision.** Each service has a `Settings` class (pydantic-settings) populated from environment variables.
+
+**Why.**
+- **Fail fast.** A missing or malformed variable stops the container at startup with a precise error, instead of failing later on first use.
+- **`SecretStr` hides passwords** in `repr` and logs.
+- **Same validation library as the API models.**
+
+---
+
+## D28. Logging: structured JSON with structlog, to stdout
+
+**Options.**
+- **structlog JSON.**
+- **stdlib logging + `python-json-logger`:** clunkier context.
+- **Plain text:** grep-only.
+
+**Decision.** structlog, emitting one JSON object per line to stdout. It renders human-readable output when running locally in a terminal.
+
+**Why.**
+- **Machine-parsable.** Log platforms (Loki, ELK, CloudWatch) can filter by `alert_id`, `rule_id`, `sensor_id` or `level`, e.g. trace one alert across both services.
+- **Context binding** attaches identifiers once per request or message, instead of on every call.
+- **stdout follows the 12-factor principle.** The app doesn't manage log files. Docker's `json-file` driver collects them with size-based rotation (D6).
+
+---
+
+## D29. Testing: unit tests + integration tests with testcontainers
+
+**Options.**
+- **testcontainers:** tests start their own throwaway Postgres and RabbitMQ.
+- **GitHub Actions service containers:** simple in CI, but local runs need manual setup.
+- **Fakes (SQLite + mocked broker):** fast, but SQLite lacks `SELECT … FOR UPDATE`, so the locking logic (D13) would be untested.
+
+**Decision.**
+- **Unit tests** for pure logic: rule matching, the condition state machine, alert aggregation and lifecycle transitions.
+- **Integration tests** for API → Postgres → RabbitMQ → alert service, using **testcontainers**.
+
+**Why.**
+- **Laptop and CI parity.** `uv run pytest` behaves the same locally and in CI, with no manual setup.
+- **Real dependencies test real behavior,** including transactions, row locks and broker acks.
+- **Every run starts from a clean state.**
+
+**Trade-off.** About 10–20 s of container startup per test session, and Docker is required (available on GitHub-hosted Ubuntu runners).
+
+---
+
 ## Not production-ready
 
 - **Single VM, single Postgres, single RabbitMQ:** no high availability; any of them is a single point of failure.
